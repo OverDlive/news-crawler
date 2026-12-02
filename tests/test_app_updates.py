@@ -172,6 +172,9 @@ class UpdateTests(unittest.TestCase):
             self.assertIn('$setup.ExitCode -ne 0', script)
             self.assertIn('Move-Item -LiteralPath $backup -Destination $target', script)
             self.assertIn('Wait-ApplicationReadable $launchTarget $expectedHash', script)
+            restart_options = f'-ArgumentList \'--data-dir "C:\\data with spaces"\' -WorkingDirectory {updates.ps_literal(Path.cwd())}'
+            self.assertIn(f'Start-Process -FilePath $launchTarget {restart_options}', script)
+            self.assertIn(f'Start-Process -FilePath $target {restart_options}', script)
             self.assertLess(script.index('Wait-ApplicationReadable $launchTarget'),
                             script.index('$launched = Start-Process'))
             self.assertLess(script.index('$launched.WaitForExit'),

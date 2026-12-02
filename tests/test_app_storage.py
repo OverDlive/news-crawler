@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from app_storage import migrate_data, resolve_data_directory
+from kakao_notifications import Notifications
+from telegram_notifications import TelegramNotifications
 
 
 class StorageTests(unittest.TestCase):
@@ -77,6 +79,78 @@ class StorageTests(unittest.TestCase):
         with patch('app_storage.user_directory', return_value=self.target.parent):
             with self.assertRaises(ValueError):
                 resolve_data_directory(app, frozen=True)
+
+    def test_installer_request_replaces_active_data_once_and_backs_up_both_profiles(self):
+        app = self.root / 'installed'
+        app.mkdir()
+        marker = app / 'migration-request.txt'
+        marker.write_text(str(self.source), encoding='utf-8-sig')
+        self.target.mkdir(parents=True)
+        (self.target / 'settings.json').write_text('{"installed": true}', encoding='utf-8')
+        for folder, label, room in [(self.source, 'portable', -100), (self.target, 'installed', -200)]:
+            with TelegramNotifications(folder).connect() as db:
+                db.execute('UPDATE settings SET token=?, username=?, chat_id=?, enabled=1', (label, label, room))
+                db.execute("INSERT INTO chats VALUES (?, ?, 'supergroup')", (room, label))
+            with Notifications(folder).connect() as db:
+                db.execute('INSERT INTO recipients(name,token,enabled,registered) VALUES (?,?,1,1)', (label, label))
+
+        with patch('app_storage.user_directory', return_value=self.target.parent):
+            with patch.object(Path, 'unlink', side_effect=PermissionError('marker is read-only')):
+                self.assertEqual(resolve_data_directory(app, frozen=True), self.target)
+            record = json.loads((self.target / 'migration.json').read_text(encoding='utf-8'))
+            self.assertEqual(json.loads((self.target / 'settings.json').read_text(encoding='utf-8')), self.settings)
+            for folder, label, room in [(self.source, 'portable', -100), (Path(record['backup']), 'portable', -100),
+                                        (self.target, 'portable', -100), (Path(record['previous']), 'installed', -200)]:
+                telegram = TelegramNotifications(folder)
+                config = telegram.settings()
+                self.assertTrue(config['has_token'])
+                self.assertTrue(config['enabled'])
+                self.assertEqual((config['username'], config['chat_id']), (label, room))
+                self.assertEqual(telegram.chats()[0]['id'], room)
+                self.assertEqual(Notifications(folder).users(), [(1, label, 1)])
+
+            TelegramNotifications(self.target).pause()
+            self.assertEqual(resolve_data_directory(app, frozen=True), self.target)
+            self.assertFalse(TelegramNotifications(self.target).settings()['enabled'])
+            self.assertFalse(marker.exists())
+            self.assertEqual(len(list((self.target.parent / 'backups').iterdir())), 2)
+
+    def test_failed_install_import_restores_the_existing_data_and_can_retry(self):
+        self.target.mkdir(parents=True)
+        settings = self.target / 'settings.json'
+        settings.write_text('{"installed": true}', encoding='utf-8')
+        rename = Path.rename
+
+        def fail_publication(path, target):
+            if path.name.startswith('.migration-'):
+                raise OSError('publication failed')
+            return rename(path, target)
+
+        with patch.object(Path, 'rename', fail_publication):
+            with self.assertRaisesRegex(OSError, 'publication failed'):
+                migrate_data(self.source, self.target, request='test-request')
+        self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), {'installed': True})
+        migrate_data(self.source, self.target, request='test-request')
+        self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), self.settings)
+
+    def test_interrupted_import_restores_existing_data_before_retrying(self):
+        self.target.mkdir(parents=True)
+        (self.target / 'settings.json').write_text('{"installed": true}', encoding='utf-8')
+        previous = self.target.parent / 'backups' / 'installed-before-test-request'
+        previous.parent.mkdir()
+        self.target.rename(previous)
+        with self.assertRaises(ValueError):
+            migrate_data(self.root / 'drive-disconnected', self.target, request='test-request')
+        self.assertEqual(json.loads((self.target / 'settings.json').read_text(encoding='utf-8')), {'installed': True})
+
+    def test_legacy_marker_never_reimports_over_existing_data(self):
+        app = self.root / 'installed'
+        app.mkdir()
+        (app / 'migration-source.txt').write_text(str(self.source), encoding='utf-8')
+        self.target.mkdir(parents=True)
+        with patch('app_storage.user_directory', return_value=self.target.parent):
+            self.assertEqual(resolve_data_directory(app, frozen=True), self.target)
+        self.assertFalse((self.target / 'settings.json').exists())
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.15"
+  #define AppVersion "1.1.16"
 #endif
 #define AppExeSHA256 GetSHA256OfFile("..\dist\NewsMonitor.exe")
 [Setup]
@@ -54,6 +54,7 @@ Filename: "{app}\NewsMonitor.exe"; Description: "News Monitor 실행 (기존 데
 [UninstallDelete]
 Type: files; Name: "{app}\NewsMonitor.exe.previous"
 Type: files; Name: "{app}\migration-source.txt"
+Type: files; Name: "{app}\migration-request.txt"
 
 [Code]
 var
@@ -66,12 +67,12 @@ begin
   LegacyChoice := CreateInputOptionPage(wpSelectDir, '기존 데이터 사용 여부',
     '이번 PC에서 기존 설정을 가져오시겠습니까?',
     '기존 봇 정보와 검색 조건이 있으면 데이터 가져오기를 선택하세요.', True, False);
-  LegacyChoice.Add('처음 사용합니다 (새 데이터로 시작)');
+  LegacyChoice.Add('현재 설치형 데이터를 사용합니다 (처음이면 새 데이터로 시작)');
   LegacyChoice.Add('기존 data 폴더를 가져옵니다 (백업 후 복사)');
   LegacyChoice.SelectedValueIndex := 0;
   LegacyPage := CreateInputDirPage(LegacyChoice.ID, '기존 데이터 가져오기',
     '기존 프로그램을 종료한 후 data 폴더를 확인하세요.',
-    '첫 실행 시 전체 데이터를 백업하고 사용자 데이터 폴더로 복사합니다. 원본은 삭제하지 않습니다.' + #13#10 +
+    '첫 실행 시 선택한 데이터를 사용합니다. 기존 설치형 데이터도 별도로 백업합니다.' + #13#10 +
     '기존 봇 정보와 검색 조건을 유지하려면 settings.json이 있는 data 폴더를 선택하세요.', False, '');
   LegacyPage.Add('기존 data 폴더:');
   Candidate := ExpandConstant('{src}\data');
@@ -79,14 +80,15 @@ begin
     Candidate := ExpandConstant('{src}\..\data');
   if FileExists(Candidate + '\settings.json') then begin
     LegacyPage.Values[0] := Candidate;
-    LegacyChoice.SelectedValueIndex := 1;
+    if not DirExists(ExpandConstant('{localappdata}\NewsMonitor\data')) then
+      LegacyChoice.SelectedValueIndex := 1;
   end;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := ((PageID = LegacyChoice.ID) or (PageID = LegacyPage.ID)) and
-    (WizardSilent or DirExists(ExpandConstant('{localappdata}\NewsMonitor\data')));
+    WizardSilent;
   if (PageID = LegacyPage.ID) and (LegacyChoice.SelectedValueIndex = 0) then Result := True;
 end;
 
@@ -101,10 +103,14 @@ begin
       Result := False;
     end else DeleteFile(Probe);
   end;
-  if (CurPageID = LegacyPage.ID) and (LegacyPage.Values[0] <> '') and
-    not FileExists(AddBackslash(LegacyPage.Values[0]) + 'settings.json') then begin
-    MsgBox('settings.json이 있는 기존 data 폴더를 선택하세요.', mbError, MB_OK);
-    Result := False;
+  if CurPageID = LegacyPage.ID then begin
+    if LegacyPage.Values[0] <> '' then
+      LegacyPage.Values[0] := ExpandFileName(LegacyPage.Values[0]);
+    if (LegacyPage.Values[0] = '') or
+      not FileExists(AddBackslash(LegacyPage.Values[0]) + 'settings.json') then begin
+      MsgBox('settings.json이 있는 기존 data 폴더를 선택하세요.', mbError, MB_OK);
+      Result := False;
+    end;
   end;
 end;
 
@@ -112,6 +118,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Attempt: Integer;
   Verified: Boolean;
+  MigrationRequest: String;
 begin
   if CurStep = ssPostInstall then begin
     { Older app versions launch as soon as Setup exits. Verify and settle here
@@ -135,9 +142,13 @@ begin
       RaiseException('설치된 실행 파일을 정상적으로 읽지 못했습니다. 설치 로그를 확인한 뒤 다시 설치하세요.');
     Log('Installed executable SHA256 verified and readable.');
   end;
-  if (CurStep = ssPostInstall) and (not WizardSilent) and
-    (LegacyChoice.SelectedValueIndex = 1) and (LegacyPage.Values[0] <> '') and
-    not DirExists(ExpandConstant('{localappdata}\NewsMonitor\data')) then
-    if not SaveStringToFile(ExpandConstant('{app}\migration-source.txt'), UTF8Encode(LegacyPage.Values[0]), False) then
-      RaiseException('기존 데이터 경로를 저장하지 못했습니다.');
+  if (CurStep = ssPostInstall) and (not WizardSilent) then begin
+    MigrationRequest := ExpandConstant('{app}\migration-request.txt');
+    if LegacyChoice.SelectedValueIndex = 1 then begin
+      if not SaveStringToFile(MigrationRequest, UTF8Encode(LegacyPage.Values[0]), False) then
+        RaiseException('기존 데이터 경로를 저장하지 못했습니다.');
+    end else if DirExists(ExpandConstant('{localappdata}\NewsMonitor\data')) and
+      FileExists(MigrationRequest) and not DeleteFile(MigrationRequest) then
+      RaiseException('이전 데이터 가져오기 요청을 취소하지 못했습니다.');
+  end;
 end;

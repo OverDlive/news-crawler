@@ -252,6 +252,9 @@ def apply_pending(executable=None, arguments=None):
     log = pending.parent / 'update.log'
     # Windows CRT quoting is also the quoting accepted by Start-Process.
     args = subprocess.list2cmdline(list(sys.argv[1:] if arguments is None else arguments))
+    launch_options = f'-WorkingDirectory {ps_literal(Path.cwd())} -WindowStyle Hidden'
+    if args:
+        launch_options = f'-ArgumentList {ps_literal(args)} {launch_options}'
     installer = metadata.get('kind') == 'installer'
     install_args = ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- '
                     '/NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS '
@@ -300,7 +303,7 @@ try {{
     # The new process must not see the same pending update on startup.
     Move-Item -LiteralPath $pending -Destination $applying -Force
     $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
-    $launched = {"Start-Process -FilePath $launchTarget -ArgumentList " + ps_literal(args) + " -WindowStyle Hidden -PassThru" if args else "Start-Process -FilePath $launchTarget -WindowStyle Hidden -PassThru"}
+    $launched = Start-Process -FilePath $launchTarget {launch_options} -PassThru
     if ($launched.WaitForExit(3000) -and $launched.ExitCode -ne 0) {{ throw ('Application exit code: ' + $launched.ExitCode) }}
     Remove-Item -LiteralPath $applying -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue
@@ -311,7 +314,7 @@ try {{
     if ($backedUp -and (Test-Path -LiteralPath $backup)) {{ Move-Item -LiteralPath $backup -Destination $target }}
     Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $applying -ErrorAction SilentlyContinue
-    {"Start-Process -FilePath $target -ArgumentList " + ps_literal(args) + " -WindowStyle Hidden" if args else "Start-Process -FilePath $target -WindowStyle Hidden"}
+    Start-Process -FilePath $target {launch_options}
 }} finally {{
     Remove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue
 }}
